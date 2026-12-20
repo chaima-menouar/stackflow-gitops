@@ -116,3 +116,30 @@ jobs:
             echo "⚠️ Open the staging PR manually, or enable Actions PR creation in repository Settings > Actions > General." >> "$GITHUB_STEP_SUMMARY"
             echo "Branch: $branch | image: $IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
           fi
+  trivy-scan:
+    name: Trivy Security Scan
+    needs: test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build Docker image
+        run: docker build --pull -t stackflow-demo:test services/demo-app
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: stackflow-demo:test
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
