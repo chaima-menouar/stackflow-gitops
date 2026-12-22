@@ -7,15 +7,15 @@ export KUBECONFIG="$(mktemp)"
 LAB=$(mktemp -d)
 CLUSTER="stackflow-ci-${GITHUB_RUN_ID:-$$}"
 REG="$CLUSTER-registry"
-GIT_SERVER="$CLUSTER-git"
+GIT_SERVER="stackflow-lab-git"
 cleanup() {
   kind delete cluster --name "$CLUSTER" || true
-  docker rm -f "$GIT_SERVER" "$REG" >/dev/null 2>&1 || true
+  docker rm -f "$REG" >/dev/null 2>&1 || true
   rm -rf "$LAB" "$KUBECONFIG"
 }
 trap cleanup EXIT
 # Never attach to or delete a pre-existing named cluster/container.
-if kind get clusters | grep -Fxq "$CLUSTER" || docker inspect "$REG" >/dev/null 2>&1 || docker inspect "$GIT_SERVER" >/dev/null 2>&1; then trap - EXIT; echo 'Lab name already in use' >&2; exit 1; fi
+if kind get clusters | grep -Fxq "$CLUSTER" || docker inspect "$REG" >/dev/null 2>&1; then trap - EXIT; echo 'Lab name already in use' >&2; exit 1; fi
 docker run -d --name "$REG" -p 127.0.0.1:5001:5000 registry:2
 kind create cluster --name "$CLUSTER" --wait 180s
 kubectl config use-context "kind-$CLUSTER"
@@ -33,6 +33,11 @@ for version in v1 v2; do
   grep -Eq '^sha256:[0-9a-f]{64}$' "$LAB/$version.digest"
 done
 V1=$(cat "$LAB/v1.digest"); V2=$(cat "$LAB/v2.digest"); test "$V1" != "$V2"
+# Prove node retrieval of immutable images before Argo sync.
+for node in $(kind get nodes --name "$CLUSTER"); do
+  docker exec "$node" crictl pull "localhost:5001/stackflow-demo@$V1"
+  docker exec "$node" crictl pull "localhost:5001/stackflow-demo@$V2"
+done
 # A real, private ephemeral Git repository. Argo CD reads it over HTTP on the kind network.
 mkdir -p "$LAB/work" "$LAB/git"
 cp -R apps "$LAB/work/"
@@ -56,17 +61,29 @@ publish_git() {
   git -C "$LAB/work" commit -m "$1" >&2
   git -C "$LAB/work" push origin main >&2
   git --git-dir="$LAB/git/repo.git" update-server-info
+  if [[ ${GIT_READY:-false} == true ]]; then sync_git >&2; fi
   git -C "$LAB/work" rev-parse HEAD
 }
 change_digest staging "$V1"; change_digest production "$V1"
 REV1=$(publish_git 'Initial immutable lab version')
-chmod -R a+rX "$LAB/git"
-docker run -d --name "$GIT_SERVER" --network kind -v "$LAB/git:/usr/share/nginx/html:ro" nginx:alpine
-GIT_IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$GIT_SERVER")
-REPO="http://$GIT_IP/repo.git"
+# Serve the repository inside Kubernetes rather than across Docker bridge networking.
+kubectl create namespace argocd
+kubectl -n argocd create deployment "$GIT_SERVER" --image=nginx:alpine
+kubectl -n argocd expose deployment "$GIT_SERVER" --port=80
+kubectl -n argocd rollout status deployment/"$GIT_SERVER" --timeout=180s
+sync_git() {
+  chmod -R a+rX "$LAB/git"
+  tar -C "$LAB/git" -cf - repo.git | kubectl -n argocd exec -i deployment/"$GIT_SERVER" -- tar -xf - -C /usr/share/nginx/html
+}
+sync_git
+GIT_READY=true
+REPO="http://$GIT_SERVER.argocd.svc.cluster.local/repo.git"
 helm repo add argo https://argoproj.github.io/argo-helm
 helm repo update argo
-helm upgrade --install argocd argo/argo-cd --version 7.8.10 -n argocd --create-namespace --wait --timeout 10m
+helm upgrade --install argocd argo/argo-cd --version 7.8.10 -n argocd --wait --timeout 10m
+# Verify actual repo-server Git connectivity before creating Applications.
+actual=$(kubectl -n argocd exec deployment/argocd-repo-server -- git ls-remote "$REPO" refs/heads/main | awk '{print $1}')
+test "$actual" = "$REV1"
 # Use original AppProject and Application policies, only rewrite the lab Git endpoint.
 for file in argocd/project.yaml argocd/demo-staging.yaml argocd/demo-production.yaml; do
   sed "s|https://github.com/chaima-menouar/stackflow-gitops.git|$REPO|g" "$file" | kubectl apply -f -
@@ -75,13 +92,22 @@ wait_release() {
   local env=$1 rev=$2 digest=$3 version=$4
   local app="stackflow-demo-$env" ns="demo-$env"
   local sync health current
-  for _ in {1..100}; do
+  for attempt in {1..48}; do
     kubectl -n argocd annotate applications.argoproj.io "$app" argocd.argoproj.io/refresh=normal --overwrite >/dev/null
     read -r sync health current < <(kubectl -n argocd get applications.argoproj.io "$app" -o json | python3 -c 'import json,sys;s=json.load(sys.stdin).get("status",{}); print(s.get("sync",{}).get("status","unknown"),s.get("health",{}).get("status","unknown"),s.get("sync",{}).get("revision","unknown"))')
     if [[ $sync == Synced && $health == Healthy && $current == "$rev" ]]; then break; fi
+    if (( attempt % 6 == 0 )); then
+      echo "Waiting $app: sync=$sync health=$health revision=$current"
+      kubectl -n argocd get applications.argoproj.io "$app" -o json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",{}).get("conditions",[]))'
+    fi
     sleep 5
   done
-  [[ $sync == Synced && $health == Healthy && $current == "$rev" ]]
+  if ! [[ $sync == Synced && $health == Healthy && $current == "$rev" ]]; then
+    kubectl -n argocd get applications.argoproj.io "$app" -o yaml
+    kubectl -n "$ns" get pods -o wide || true
+    kubectl -n "$ns" get events --sort-by=.lastTimestamp || true
+    return 1
+  fi
   kubectl -n "$ns" rollout status deployment/demo-api --timeout=120s
   test "$(kubectl -n "$ns" get deployment demo-api -o jsonpath='{.spec.template.spec.containers[0].image}')" = "localhost:5001/stackflow-demo@$digest"
   kubectl -n "$ns" get pods -l app.kubernetes.io/name=demo-api -o json | python3 -c 'import sys,json; d=sys.argv[1]; pods=[p for p in json.load(sys.stdin)["items"] if not p["metadata"].get("deletionTimestamp")]; assert pods; assert all(any(c.get("ready") and d in c.get("imageID", "") for c in p["status"].get("containerStatuses",[])) for p in pods)' "$digest"
@@ -113,6 +139,7 @@ wait_release production "$REV3" "$V2" v2
 git -C "$LAB/work" revert --no-edit "$REV3" "$REV2"
 git -C "$LAB/work" push origin main
 git --git-dir="$LAB/git/repo.git" update-server-info
+sync_git
 ROLLBACK=$(git -C "$LAB/work" rev-parse HEAD)
 wait_release staging "$ROLLBACK" "$V1" v1
 manual_sync "$ROLLBACK"
