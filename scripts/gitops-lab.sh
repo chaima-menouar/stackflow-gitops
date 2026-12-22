@@ -80,7 +80,17 @@ GIT_READY=true
 REPO="http://$GIT_SERVER.argocd.svc.cluster.local/repo.git"
 helm repo add argo https://argoproj.github.io/argo-helm
 helm repo update argo
-helm upgrade --install argocd argo/argo-cd --version 7.8.10 -n argocd --wait --timeout 10m
+# The isolated release lab exercises the controller, repo-server, and API server;
+# SSO, notification delivery and ApplicationSet are not part of this test.
+if ! helm upgrade --install argocd argo/argo-cd --version 7.8.10 -n argocd \
+  --set dex.enabled=false --set notifications.enabled=false --set applicationSet.enabled=false \
+  --wait --timeout 8m; then
+  helm -n argocd status argocd || true
+  kubectl -n argocd get pods,deployments,statefulsets,jobs -o wide || true
+  kubectl -n argocd get events --sort-by=.lastTimestamp || true
+  kubectl -n argocd describe pods || true
+  exit 1
+fi
 # Verify actual repo-server Git connectivity before creating Applications.
 actual=$(kubectl -n argocd exec deployment/argocd-repo-server -- git ls-remote "$REPO" refs/heads/main | awk '{print $1}')
 test "$actual" = "$REV1"
