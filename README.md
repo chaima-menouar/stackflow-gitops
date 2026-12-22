@@ -53,6 +53,10 @@ docker compose --profile monitoring up --build
 
 Prometheus: **http://localhost:9090**. Grafana: **http://localhost:3000**.
 
+## Integration lab (CI)
+
+The `StackFlow Integration Lab` workflow exercises Docker Compose, PostgreSQL persistence, both Prometheus targets, Grafana provisioning, and an isolated kind/Argo CD release rehearsal (two immutable versions, manual lab promotion and Git revert). It uses disposable infrastructure and does not modify the real staging/production overlays or publish to GHCR. Every run must be inspected; do not claim completion from the workflow definition alone. See [integration lab](docs/INTEGRATION_LAB.md).
+
 ## GitOps release
 
 1. GitHub Actions tests demo code and scans the Docker image.

@@ -1,0 +1,30 @@
+name: StackFlow Integration Lab
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real Compose integration and monitoring
+        run: bash scripts/compose-smoke.sh
+  gitops-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Ensure kind is available
+        run: |
+          if ! command -v kind; then go install sigs.k8s.io/kind@v0.27.0; echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"; fi
+      - name: Isolated kind and Argo CD release rehearsal
+        run: bash scripts/gitops-lab.sh

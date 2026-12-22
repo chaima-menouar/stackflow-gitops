@@ -7,6 +7,8 @@ RUN apt-get update && \
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
+ARG APP_VERSION=local
+ENV APP_VERSION=${APP_VERSION}
 WORKDIR /app
 
 RUN groupadd --system app && useradd --system --gid app app
