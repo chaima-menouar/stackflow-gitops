@@ -7,7 +7,7 @@ export DEV_ADMIN_API_TOKEN=$(python3 -c 'import secrets;print(secrets.token_urls
 LAB=$(mktemp -d)
 export DATABASE_URL="sqlite:///$LAB/stackflow.sqlite"
 python3 -m venv "$LAB/venv"
-"$LAB/venv/bin/pip" install -q -r services/platform/backend/requirements.txt
+"$LAB/venv/bin/pip" install -q -r services/platform/backend/requirements-dev.txt
 cd services/platform/backend
 "$LAB/venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 18101 &
 PID=$!
