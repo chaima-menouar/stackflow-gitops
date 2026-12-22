@@ -1,0 +1,13 @@
+{
+  "name": "StackFlow private lab",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "forwardPorts": [5173, 8000, 9090, 3000],
+  "portsAttributes": {
+    "5173": {"label": "StackFlow portal", "onAutoForward": "notify"},
+    "8000": {"label": "Demo API", "onAutoForward": "silent"},
+    "9090": {"label": "Prometheus", "onAutoForward": "silent"},
+    "3000": {"label": "Grafana", "onAutoForward": "silent"}
+  },
+  "otherPortsAttributes": {"onAutoForward": "ignore"},
+  "postStartCommand": "bash scripts/start-codespaces.sh"
+}
